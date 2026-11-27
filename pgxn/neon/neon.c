@@ -31,10 +31,13 @@
 #include "utils/guc_tables.h"
 
 #include "communicator.h"
+#include "neon.h"
+#ifdef DisaggregatedMemoryEnabled
+#include "disaggregated_memory_client.h"
+#endif
 #include "communicator_process.h"
 #include "extension_server.h"
 #include "file_cache.h"
-#include "neon.h"
 #include "neon_ddl_handler.h"
 #include "neon_lwlsncache.h"
 #include "neon_perf_counters.h"
@@ -465,6 +468,10 @@ static void DatabricksSqlErrorHookImpl(ErrorData *edata) {
 void
 _PG_init(void)
 {
+#ifdef DisaggregatedMemoryEnabled
+	InitDMClientGUCs();
+	RegisterDMSyncWorker();
+#endif
 	/*
 	 * Also load 'neon_rmgr'. This makes it unnecessary to list both 'neon'
 	 * and 'neon_rmgr' in shared_preload_libraries.
@@ -833,6 +840,10 @@ neon_shmem_request_hook(void)
 	RelsizeCacheShmemRequest();
 	WalproposerShmemRequest();
 	LwLsnCacheShmemRequest();
+#ifdef DisaggregatedMemoryEnabled
+	DMRATShmemRequest();
+	DMPVTShmemRequest();
+#endif
 }
 
 
@@ -858,6 +869,10 @@ neon_shmem_startup_hook(void)
 	RelsizeCacheShmemInit();
 	WalproposerShmemInit();
 	LwLsnCacheShmemInit();
+#ifdef DisaggregatedMemoryEnabled
+	DMRATShmemInit();
+	DMPVTShmemInit();
+#endif
 
 #if PG_MAJORVERSION_NUM >= 17
 	WAIT_EVENT_NEON_LFC_MAINTENANCE = WaitEventExtensionNew("Neon/FileCache_Maintenance");

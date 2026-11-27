@@ -12,6 +12,11 @@
 #include "access/xlogdefs.h"
 #include "utils/wait_event.h"
 
+/* Compile DM support for PG14. Runtime activation uses neon.dm_nodes. */
+#if PG_MAJORVERSION_NUM == 14
+#define DisaggregatedMemoryEnabled
+#endif
+
 /* GUCs */
 extern char *neon_auth_token;
 extern char *neon_timeline;

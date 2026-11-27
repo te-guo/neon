@@ -1,0 +1,30 @@
+{
+  "name": "neon-dm-sysbench",
+  "install_root": "/home/guo777/.local/neon-dm-exp",
+  "runtime_root": "/home/guo777/ssd_root/neon-dm-experiments",
+  "storage": {"host": "192.0.2.10", "pg_port": 64000, "http_port": 9898, "safekeeper_port": 5454, "safekeeper_http_port": 7676, "page_cache_pages": 2097152},
+  "primary": {"host": "192.0.2.11"},
+  "secondary": {"host": "192.0.2.11"},
+  "memory_nodes": [{"host": "192.0.2.12", "port": 18515, "device": "mlx5_0", "ib_port": 1, "gid_index": -1}],
+  "rdma": {"device": "mlx5_0", "ib_port": 1, "gid_index": -1, "timeout_ms": 1000},
+  "profiles": {
+    "3g": {"tables": 10, "table_size": 1000000, "shared_buffers": "700MB", "dm_gib": 2, "pvt_slots": 4194304, "primary_port": 5439, "secondary_port": 5440, "http_port_base": 6540},
+    "64g": {"tables": 1300, "table_size": 200000, "shared_buffers": "1GB", "dm_gib": 32, "pvt_slots": 67108864, "primary_port": 5449, "secondary_port": 5450, "http_port_base": 6550}
+  },
+  "benchmark": {
+    "sysbench": "/home/guo777/sysbench-1.1.0/bin/sysbench",
+    "lua_dir": "/home/guo777/sysbench-1.1.0/share/sysbench",
+    "database": "postgres", "user": "cloud_admin",
+    "prepare_threads": 16, "threads": 16, "prewarm_threads": 64,
+    "prewarm_seconds": 300, "seconds": 180, "rounds": 5, "interval_seconds": 5,
+    "rand_type": "zipfian", "zipfian_exp": 0.8, "rand_seed": 0
+  },
+  "postgres_settings": {
+    "neon.max_file_cache_size": "1GB", "neon.file_cache_size_limit": "1GB",
+    "neon.dm_pvt_checkpoint_interval": 0, "neon.dm_centralized_rat": false,
+    "max_connections": 100, "work_mem": "4MB", "maintenance_work_mem": "64MB",
+    "checkpoint_timeout": "15min", "max_wal_size": "4GB", "wal_keep_size": "512MB",
+    "fsync": true, "synchronous_commit": false,
+    "effective_io_concurrency": 0, "maintenance_io_concurrency": 0
+  }
+}

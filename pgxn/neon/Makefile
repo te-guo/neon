@@ -26,7 +26,7 @@ OBJS = \
 	walsender_hooks.o \
 	$(NEON_CARGO_ARTIFACT_TARGET_DIR)/libcommunicator.a
 
-PG_CPPFLAGS = -I$(libpq_srcdir)
+PG_CPPFLAGS = -I$(libpq_srcdir) -I$(srcdir)/../../disaggregated_memory/protocol -I$(srcdir)/../../disaggregated_memory/client
 SHLIB_LINK_INTERNAL = $(libpq)
 SHLIB_LINK = -lcurl
 
@@ -98,5 +98,20 @@ pgindent:
 	INDENT=$(INDENT) $(PGINDENT_SCRIPT) --typedefs neon.typedefs $(srcdir)/*.c $(srcdir)/*.h
 
 PG_CONFIG = pg_config
+ifneq ($(filter 14.%,$(lastword $(shell $(PG_CONFIG) --version))),)
+OBJS += dm_pvt.o dm_pvt_recovery.o dm_pvt_sql.o dm_replay.o disaggregated_memory_client.o dm_page.o dm_rdma_manager.o dm_client.o
+SHLIB_LINK += -lstdc++ -libverbs -pthread
+NEON_SRC_DIR := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
+DM_DIR := $(abspath $(NEON_SRC_DIR)/../../disaggregated_memory)
+DM_INCLUDES = -I$(DM_DIR)/protocol -I$(DM_DIR)/rdma -I$(DM_DIR)/client
+dm_pvt_sql.o: $(DM_DIR)/experiments/dm_pvt_sql.c $(NEON_SRC_DIR)/dm_pvt.h $(NEON_SRC_DIR)/disaggregated_memory_client.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) -fPIC -c $< -o $@
+dm_page.o: $(DM_DIR)/protocol/disaggregated_memory_page.c $(DM_DIR)/protocol/disaggregated_memory_page.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) -fPIC -c $< -o $@
+dm_rdma_manager.o: $(DM_DIR)/rdma/rdma_manager.cc $(wildcard $(DM_DIR)/protocol/*.h) $(DM_DIR)/rdma/rdma_manager.h
+	$(CXX) -std=c++17 -O2 -g -fPIC -Wall -Wextra $(DM_INCLUDES) -c $< -o $@
+dm_client.o: $(DM_DIR)/client/dm_client.cc $(wildcard $(DM_DIR)/protocol/*.h) $(DM_DIR)/rdma/rdma_manager.h $(DM_DIR)/client/dm_client.h
+	$(CXX) -std=c++17 -O2 -g -fPIC -Wall -Wextra $(CPPFLAGS) $(DM_INCLUDES) -c $< -o $@
+endif
 PGXS := $(shell $(PG_CONFIG) --pgxs)
 include $(PGXS)

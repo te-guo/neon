@@ -33,6 +33,7 @@ extern const WALOpenSegment *NeonWALReaderGetSegment(NeonWALReader *state);
 extern bool neon_wal_segment_open(NeonWALReader *state, XLogSegNo nextSegNo, TimeLineID *tli_p);
 extern void neon_wal_segment_close(NeonWALReader *state);
 extern bool NeonWALReaderUpdateDonor(NeonWALReader *state);
+extern void NeonWALReaderUseConnection(NeonWALReader *state, const char *conninfo);
 
 
 #endif							/* __NEON_WALREADER_H__ */

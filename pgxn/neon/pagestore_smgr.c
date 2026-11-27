@@ -62,8 +62,12 @@
 
 #include "bitmap.h"
 #include "communicator.h"
-#include "file_cache.h"
 #include "neon.h"
+#ifdef DisaggregatedMemoryEnabled
+#include "disaggregated_memory_client.h"
+#include "dm_client.h"
+#endif
+#include "file_cache.h"
 #include "neon_lwlsncache.h"
 #include "neon_perf_counters.h"
 #include "pagestore_client.h"
@@ -1368,10 +1372,10 @@ compare_with_local(SMgrRelation reln, ForkNumber forkNum, BlockNumber blkno, voi
  */
 #if PG_MAJORVERSION_NUM < 16
 static void
-neon_read(SMgrRelation reln, ForkNumber forkNum, BlockNumber blkno, char *buffer)
+neon_read_impl(SMgrRelation reln, ForkNumber forkNum, BlockNumber blkno, char *buffer, Buffer buf, bool exists_in_mempool, bool *needs_dm_fill, bool *replayed, int *hit)
 #else
 static void
-neon_read(SMgrRelation reln, ForkNumber forkNum, BlockNumber blkno, void *buffer)
+neon_read_impl(SMgrRelation reln, ForkNumber forkNum, BlockNumber blkno, void *buffer, Buffer buf, bool exists_in_mempool, bool *needs_dm_fill, bool *replayed, int *hit)
 #endif
 {
 	neon_request_lsns request_lsns;
@@ -1417,10 +1421,21 @@ neon_read(SMgrRelation reln, ForkNumber forkNum, BlockNumber blkno, void *buffer
 		}
 		if (debug_compare_local <= DEBUG_COMPARE_LOCAL_PREFETCH)
 		{
+#ifdef DisaggregatedMemoryEnabled
+            if (needs_dm_fill)
+                *needs_dm_fill = DMStorageReadComplete(InfoFromSMgrRel(reln), forkNum, blkno, buffer);
+#endif
 			return;
 		}
 	}
 
+#ifdef DisaggregatedMemoryEnabled
+	if (ReadPageFromDM(InfoFromSMgrRel(reln), forkNum, blkno, request_lsns, buffer, buf, exists_in_mempool, replayed))
+	{
+		if (hit) *hit = 2;
+		return;
+	}
+#endif
 	/* Try to read from local file cache */
 	if (lfc_read(InfoFromSMgrRel(reln), forkNum, blkno, buffer))
 	{
@@ -1431,11 +1446,21 @@ neon_read(SMgrRelation reln, ForkNumber forkNum, BlockNumber blkno, void *buffer
 		}
 		if (debug_compare_local <= DEBUG_COMPARE_LOCAL_LFC)
 		{
+#ifdef DisaggregatedMemoryEnabled
+            if (hit) *hit = 4;
+            if (needs_dm_fill)
+                *needs_dm_fill = DMStorageReadComplete(InfoFromSMgrRel(reln), forkNum, blkno, buffer);
+#endif
 			return;
 		}
 	}
 
 	neon_read_at_lsn(InfoFromSMgrRel(reln), forkNum, blkno, request_lsns, buffer);
+#ifdef DisaggregatedMemoryEnabled
+	if (needs_dm_fill)
+		*needs_dm_fill = DMStorageReadComplete(InfoFromSMgrRel(reln), forkNum, blkno, buffer);
+#endif
+
 
 	/*
 	 * Try to receive prefetch results once again just to make sure we don't leave the smgr code while the OS might still have buffered bytes.
@@ -1447,6 +1472,63 @@ neon_read(SMgrRelation reln, ForkNumber forkNum, BlockNumber blkno, void *buffer
 		compare_with_local(reln, forkNum, blkno, buffer, request_lsns.request_lsn);
 	}
 }
+#if PG_MAJORVERSION_NUM < 16
+static void neon_read(SMgrRelation reln, ForkNumber forkNum, BlockNumber blkno, char *buffer)
+#else
+static void neon_read(SMgrRelation reln, ForkNumber forkNum, BlockNumber blkno, void *buffer)
+#endif
+{
+    neon_read_impl(reln, forkNum, blkno, buffer, InvalidBuffer, false, NULL, NULL, NULL);
+}
+
+#ifdef DisaggregatedMemoryEnabled
+static bool neon_register_dm_buffer(SMgrRelation reln, ForkNumber forkNum, BlockNumber blkno)
+{
+    if (reln->smgr_relpersistence == RELPERSISTENCE_PERMANENT &&
+        !RelFileInfoEquals(unlogged_build_rel_info, InfoFromSMgrRel(reln)))
+        return RegisterDMPage(InfoFromSMgrRel(reln), forkNum, blkno);
+    return false;
+}
+
+static void neon_unregister_dm_buffer(RelFileNode rnode, ForkNumber forkNum, BlockNumber blkno)
+{
+    UnregisterDMPage(rnode, forkNum, blkno);
+}
+
+static bool neon_read_buffer(SMgrRelation reln, ForkNumber forkNum, BlockNumber blkno,
+                             Buffer buf, bool isExtend, bool exists_in_mempool, bool *needs_dm_fill, bool *replayed, int *hit)
+{
+    if (DMClientEnabled() && reln->smgr_relpersistence == RELPERSISTENCE_PERMANENT &&
+        !RelFileInfoEquals(unlogged_build_rel_info, InfoFromSMgrRel(reln)))
+    {
+        char *buffer = BufferGetPage(buf);
+        if (isExtend)
+            *needs_dm_fill = DMStorageReadComplete(InfoFromSMgrRel(reln), forkNum, blkno, buffer);
+        else
+            neon_read_impl(reln, forkNum, blkno, buffer, buf, exists_in_mempool, needs_dm_fill, replayed, hit);
+        return true;
+    }
+    return false;
+}
+
+static void neon_buffer_read_stats(Relation reln, int hit, uint64 elapsed_us)
+{
+    DMBufferReadStats(reln, hit, elapsed_us);
+}
+
+static bool neon_fill_dm_buffer(SMgrRelation reln, ForkNumber forkNum, BlockNumber blkno, char *buffer)
+{
+    if (!DMClientEnabled() || reln->smgr_relpersistence == RELPERSISTENCE_TEMP ||
+        reln->smgr_relpersistence == RELPERSISTENCE_UNLOGGED ||
+        RelFileInfoEquals(unlogged_build_rel_info, InfoFromSMgrRel(reln)))
+        return false;
+    /* This unchanged page was already obtained through Neon's read path.
+     * Publication does not require a new WAL image or a new LwLSN. */
+    FlushPageToDM(InfoFromSMgrRel(reln), forkNum, blkno, buffer);
+    return true;
+}
+#endif
+
 #endif /* PG_MAJORVERSION_NUM <= 16 */
 
 #if PG_MAJORVERSION_NUM >= 17
@@ -1658,6 +1740,10 @@ neon_write(SMgrRelation reln, ForkNumber forknum, BlockNumber blocknum, const vo
 		 (uint32) (lsn >> 32), (uint32) lsn);
 
 	lfc_write(InfoFromSMgrRel(reln), forknum, blocknum, buffer);
+
+#ifdef DisaggregatedMemoryEnabled
+	FlushPageToDM(InfoFromSMgrRel(reln), forknum, blocknum, buffer);
+#endif
 
 	communicator_prefetch_pump_state();
 
@@ -2269,6 +2355,18 @@ void
 smgr_init_neon(void)
 {
 	RegisterXactCallback(AtEOXact_neon, NULL);
+#ifdef DisaggregatedMemoryEnabled
+    if (DMClientEnabled())
+    {
+        read_buffer_hook = neon_read_buffer;
+        buffer_read_stats_hook = neon_buffer_read_stats;
+        dm_fill_buffer_hook = neon_fill_dm_buffer;
+        if (dm_centralized_rat) {
+            dm_register_buffer_hook = neon_register_dm_buffer;
+            dm_unregister_buffer_hook = neon_unregister_dm_buffer;
+        }
+    }
+#endif
 
 	smgr_init_standard();
 	neon_init();

@@ -83,6 +83,7 @@ struct NeonWALReader
 	Size		req_progress;
 	char		donor_conninfo[MAXCONNINFO];
 	char		donor_name[64]; /* saved donor safekeeper name for logging */
+	bool        explicit_connection;
 	XLogRecPtr	donor_lsn;
 	/* state of connection to safekeeper */
 	NeonWALReaderRemoteState rem_state;
@@ -259,10 +260,13 @@ NeonWALReadRemote(NeonWALReader *state, char *buf, XLogRecPtr startptr, Size cou
 					 * because we checked above that donor exists and it
 					 * appears only after successfull election.
 					 */
-					Assert(term > 0);
+					Assert(term > 0 || state->explicit_connection);
 					snprintf(start_repl_query, sizeof(start_repl_query),
 							 "START_REPLICATION PHYSICAL %X/%X (term='" UINT64_FORMAT "')",
 							 LSN_FORMAT_ARGS(startptr), term);
+					if (state->explicit_connection)
+						snprintf(start_repl_query, sizeof(start_repl_query),
+							 "START_REPLICATION PHYSICAL %X/%X", LSN_FORMAT_ARGS(startptr));
 					nwr_log(LOG, "connection to %s to fetch WAL succeeded, running %s",
 							state->donor_name, start_repl_query);
 					if (!libpqwp_send_query(state->wp_conn, start_repl_query))
@@ -550,7 +554,7 @@ NeonWALReaderResetRemote(NeonWALReader *state)
 		libpqwp_disconnect(state->wp_conn);
 		state->wp_conn = NULL;
 	}
-	state->donor_name[0] = '\0';
+	if (!state->explicit_connection) state->donor_name[0] = '\0';
 	state->wal_ptr = NULL;
 	state->wal_rem_len = 0;
 	state->rem_lsn = InvalidXLogRecPtr;
@@ -812,6 +816,7 @@ bool
 NeonWALReaderUpdateDonor(NeonWALReader *state)
 {
 	WalproposerShmemState *wps = GetWalpropShmemState();
+	if (state->explicit_connection) return true;
 
 	SpinLockAcquire(&wps->mutex);
 	memcpy(state->donor_name, wps->donor_name, sizeof(state->donor_name));
@@ -819,4 +824,13 @@ NeonWALReaderUpdateDonor(NeonWALReader *state)
 	state->donor_lsn = wps->donor_lsn;
 	SpinLockRelease(&wps->mutex);
 	return state->donor_name[0] != '\0';
+}
+
+/* A standby can reuse its WAL receiver connection information. It has no
+ * primary walproposer election or donor in shared memory. */
+void NeonWALReaderUseConnection(NeonWALReader *state, const char *conninfo)
+{
+    strlcpy(state->donor_conninfo, conninfo, sizeof(state->donor_conninfo));
+    strlcpy(state->donor_name, "standby WAL source", sizeof(state->donor_name));
+    state->explicit_connection = true;
 }
